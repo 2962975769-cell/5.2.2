@@ -1,0 +1,67 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "智能汉字笔顺教练",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/practice/practice",
+      "style": {
+        "navigationBarTitleText": "练字",
+        "navigationBarBackgroundColor": "#4A90D9",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/result/result",
+      "style": {
+        "navigationBarTitleText": "书写结果",
+        "navigationBarBackgroundColor": "#4A90D9",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/dictionary/dictionary",
+      "style": {
+        "navigationBarTitleText": "汉字字典",
+        "navigationBarBackgroundColor": "#4A90D9",
+        "navigationBarTextStyle": "white"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "汉字笔顺教练",
+    "navigationBarBackgroundColor": "#4A90D9",
+    "backgroundColor": "#F5F5F5"
+  },
+  "tabBar": {
+    "color": "#999999",
+    "selectedColor": "#4A90D9",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "static/tabs/home.png",
+        "selectedIconPath": "static/tabs/home-active.png"
+      },
+      {
+        "pagePath": "pages/practice/practice",
+        "text": "练字",
+        "iconPath": "static/tabs/practice.png",
+        "selectedIconPath": "static/tabs/practice-active.png"
+      },
+      {
+        "pagePath": "pages/dictionary/dictionary",
+        "text": "字典",
+        "iconPath": "static/tabs/dictionary.png",
+        "selectedIconPath": "static/tabs/dictionary-active.png"
+      }
+    ]
+  }
+}
