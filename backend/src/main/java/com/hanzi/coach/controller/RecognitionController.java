@@ -9,6 +9,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.HashMap;
+import java.util.Map;
+
 @Slf4j
 @RestController
 @RequestMapping("/api/recognition")
@@ -36,6 +39,37 @@ public class RecognitionController {
                             .success(false)
                             .message("识别失败: " + e.getMessage())
                             .build());
+        }
+    }
+    
+    @GetMapping("/demonstration/{character}")
+    public ResponseEntity<Map<String, Object>> getDemonstration(@PathVariable String character) {
+        log.info("获取示范数据: 汉字={}", character);
+        
+        try {
+            WritingResponse.DemonstrationData demonstrationData = 
+                    recognitionService.getDemonstrationData(character);
+            
+            if (demonstrationData == null) {
+                Map<String, Object> error = new HashMap<>();
+                error.put("success", false);
+                error.put("message", "未找到该汉字的模板");
+                return ResponseEntity.ok(error);
+            }
+            
+            Map<String, Object> result = new HashMap<>();
+            result.put("success", true);
+            result.put("character", demonstrationData.getCharacter());
+            result.put("totalStrokes", demonstrationData.getTotalStrokes());
+            result.put("strokes", demonstrationData.getStrokes());
+            
+            return ResponseEntity.ok(result);
+        } catch (Exception e) {
+            log.error("获取示范数据失败", e);
+            Map<String, Object> error = new HashMap<>();
+            error.put("success", false);
+            error.put("message", "获取示范数据失败: " + e.getMessage());
+            return ResponseEntity.ok(error);
         }
     }
     

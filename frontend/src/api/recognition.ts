@@ -31,16 +31,91 @@ interface StrokeFeedback {
   similarityScore: number
 }
 
+interface EnhancedStrokeFeedback {
+  userStrokeIndex: number
+  templateStrokeIndex: number
+  correct: boolean
+  errorType: string
+  errorDisplayName: string
+  errorDescription: string
+  userDirection: string
+  expectedDirection: string
+  directionSimilarity: number
+  positionSimilarity: number
+  shapeSimilarity: number
+  combinedSimilarity: number
+  detailedSuggestion: string
+  strokeNumber: string
+  confidenceLabel: string
+  confidenceColor: string
+  highlightData: HighlightData
+}
+
+interface HighlightData {
+  type: string
+  userStrokeIndex: number
+  templateStrokeIndex: number
+  color: string
+  animation: string
+  displayText: string
+  displayOrder: number
+}
+
+interface HighlightSummary {
+  allHighlights: HighlightData[]
+  correctHighlights: HighlightData[]
+  errorHighlights: HighlightData[]
+  missingHighlights: HighlightData[]
+  extraHighlights: HighlightData[]
+  hasOrderErrors: boolean
+  hasDirectionErrors: boolean
+  hasPositionErrors: boolean
+  hasMissingStrokes: boolean
+  hasExtraStrokes: boolean
+}
+
+interface DemonstrationPoint {
+  x: number
+  y: number
+  strokeIndex: number
+  timestamp: number
+}
+
+interface DemonstrationData {
+  character: string
+  totalStrokes: number
+  strokes: DemonstrationStroke[]
+}
+
+interface DemonstrationStroke {
+  strokeIndex: number
+  points: DemonstrationPoint[]
+  direction: string
+  duration: number
+}
+
 interface RecognitionResponse {
   character: string
   success: boolean
   overallConfidence: number
   needsReview: boolean
   feedbacks: StrokeFeedback[]
+  enhancedFeedbacks: EnhancedStrokeFeedback[]
   standardOrder: string[]
   userOrder: string[]
-  demonstration: any[]
+  demonstration: DemonstrationPoint[]
+  demonstrationData: DemonstrationData
   message: string
+  overallErrorDescription: string
+  highlightSummary: HighlightSummary
+}
+
+interface DemonstrationResponse {
+  success: boolean
+  message?: string
+  character?: string
+  totalStrokes?: number
+  strokes?: DemonstrationStroke[]
 }
 
 class RecognitionApi {
@@ -78,6 +153,26 @@ class RecognitionApi {
     })
   }
 
+  async getDemonstration(character: string): Promise<DemonstrationResponse> {
+    return new Promise((resolve, reject) => {
+      uni.request({
+        url: `${this.baseUrl}/recognition/demonstration/${encodeURIComponent(character)}`,
+        method: 'GET',
+        success: (res) => {
+          if (res.statusCode === 200) {
+            resolve(res.data as DemonstrationResponse)
+          } else {
+            reject(new Error(`请求失败: ${res.statusCode}`))
+          }
+        },
+        fail: (err) => {
+          console.error('获取示范数据失败:', err)
+          reject(err)
+        }
+      })
+    })
+  }
+
   async healthCheck(): Promise<boolean> {
     return new Promise((resolve) => {
       uni.request({
@@ -101,5 +196,12 @@ export type {
   StrokeData,
   RecognitionRequest,
   StrokeFeedback,
+  EnhancedStrokeFeedback,
+  HighlightData,
+  HighlightSummary,
+  DemonstrationPoint,
+  DemonstrationStroke,
+  DemonstrationData,
+  DemonstrationResponse,
   RecognitionResponse
 }

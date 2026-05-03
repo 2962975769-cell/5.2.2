@@ -16,10 +16,25 @@
         :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
         canvas-id="gridCanvas"
       ></canvas>
+      
+      <view class="demo-overlay" v-if="isDemoMode">
+        <view class="demo-status-bar">
+          <text class="demo-status-text">
+            {{ demoStatusText }}
+          </text>
+          <view class="demo-controls" v-if="demoStrokes.length > 0">
+            <view class="demo-control-btn" @click="stopDemo">
+              <text class="control-icon">⏹</text>
+            </view>
+          </view>
+        </view>
+      </view>
     </view>
     
     <view class="stroke-info">
-      <text class="stroke-count">第 {{ currentStroke + 1 }} 笔</text>
+      <text class="stroke-count" :class="{ 'demo-active': isDemoMode }">
+        {{ isDemoMode ? demoStatusText : '第 ' + (currentStroke + 1) + ' 笔' }}
+      </text>
       <text class="total-strokes" v-if="targetStrokes > 0">/ {{ targetStrokes }} 笔</text>
     </view>
   </view>
@@ -39,6 +54,19 @@ export interface PointData {
 export interface StrokeData {
   points: PointData[]
   strokeIndex: number
+}
+
+export interface DemonstrationStroke {
+  strokeIndex: number
+  points: DemonstrationPoint[]
+  direction: string
+  duration: number
+}
+
+export interface DemonstrationPoint {
+  x: number
+  y: number
+  timestamp: number
 }
 
 export default defineComponent({
@@ -67,14 +95,29 @@ export default defineComponent({
     strokeWidth: {
       type: Number,
       default: 4
+    },
+    demoStrokeColor: {
+      type: String,
+      default: '#4A90D9'
+    },
+    demoStrokeWidth: {
+      type: Number,
+      default: 6
     }
   },
-  emits: ['strokeComplete', 'strokesUpdate', 'writingComplete'],
+  emits: ['strokeComplete', 'strokesUpdate', 'writingComplete', 'demoStart', 'demoProgress', 'demoComplete'],
   setup(props, { emit }) {
     const currentStroke = ref(0)
     const strokes = ref<StrokeData[]>([])
     const currentStrokePoints = ref<PointData[]>([])
     const isDrawing = ref(false)
+    
+    const isDemoMode = ref(false)
+    const demoStrokes = ref<DemonstrationStroke[]>([])
+    const demoCurrentStroke = ref(0)
+    const demoCurrentPoint = ref(0)
+    const demoAnimationId: any = ref(null)
+    const demoStatusText = ref('')
     
     let ctx: UniApp.CanvasContext | null = null
     let gridCtx: UniApp.CanvasContext | null = null
@@ -87,6 +130,7 @@ export default defineComponent({
     })
     
     watch(() => props.targetCharacter, () => {
+      stopDemo()
       clearAll()
     })
     
@@ -139,7 +183,6 @@ export default defineComponent({
     const getCanvasPoint = (e: any): PointData => {
       const touch = e.touches ? e.touches[0] : e.changedTouches[0]
       
-      const query = uni.createSelectorQuery()
       const x = touch.x
       const y = touch.y
       
@@ -153,6 +196,8 @@ export default defineComponent({
     }
     
     const onTouchStart = (e: any) => {
+      if (isDemoMode.value) return
+      
       isDrawing.value = true
       
       const point = getCanvasPoint(e)
@@ -165,7 +210,7 @@ export default defineComponent({
     }
     
     const onTouchMove = (e: any) => {
-      if (!isDrawing.value) return
+      if (isDemoMode.value || !isDrawing.value) return
       
       const point = getCanvasPoint(e)
       currentStrokePoints.value.push(point)
@@ -178,7 +223,7 @@ export default defineComponent({
     }
     
     const onTouchEnd = (e: any) => {
-      if (!isDrawing.value || currentStrokePoints.value.length === 0) return
+      if (isDemoMode.value || !isDrawing.value || currentStrokePoints.value.length === 0) return
       
       isDrawing.value = false
       
@@ -204,7 +249,7 @@ export default defineComponent({
     }
     
     const undo = () => {
-      if (strokes.value.length === 0) return
+      if (isDemoMode.value || strokes.value.length === 0) return
       
       strokes.value.pop()
       currentStroke.value = Math.max(0, currentStroke.value - 1)
@@ -245,6 +290,118 @@ export default defineComponent({
       ctx.draw()
     }
     
+    const startDemo = (strokes: DemonstrationStroke[]) => {
+      if (!strokes || strokes.length === 0) {
+        uni.showToast({ title: '没有示范数据', icon: 'none' })
+        return
+      }
+      
+      stopDemo()
+      
+      demoStrokes.value = strokes
+      isDemoMode.value = true
+      demoCurrentStroke.value = 0
+      demoCurrentPoint.value = 0
+      
+      emit('demoStart')
+      
+      playNextStroke()
+    }
+    
+    const playNextStroke = () => {
+      if (demoCurrentStroke.value >= demoStrokes.value.length) {
+        completeDemo()
+        return
+      }
+      
+      const stroke = demoStrokes.value[demoCurrentStroke.value]
+      demoStatusText.value = `示范：第 ${stroke.strokeIndex + 1} 笔（${stroke.direction}）`
+      
+      emit('demoProgress', {
+        strokeIndex: demoCurrentStroke.value,
+        totalStrokes: demoStrokes.value.length,
+        direction: stroke.direction
+      })
+      
+      demoCurrentPoint.value = 0
+      animateStroke(stroke)
+    }
+    
+    const animateStroke = (stroke: DemonstrationStroke) => {
+      if (!ctx || demoCurrentPoint.value >= stroke.points.length) {
+        demoCurrentStroke.value++
+        setTimeout(() => {
+          playNextStroke()
+        }, 300)
+        return
+      }
+      
+      if (demoCurrentPoint.value === 0) {
+        const firstPoint = stroke.points[0]
+        ctx.setStrokeStyle(props.demoStrokeColor)
+        ctx.setLineWidth(props.demoStrokeWidth)
+        ctx.setLineCap('round')
+        ctx.setLineJoin('round')
+        ctx.beginPath()
+        ctx.moveTo(firstPoint.x, firstPoint.y)
+        demoCurrentPoint.value++
+      }
+      
+      const animateStep = () => {
+        if (demoCurrentPoint.value >= stroke.points.length) {
+          ctx.stroke()
+          ctx.draw(true)
+          demoCurrentStroke.value++
+          setTimeout(() => {
+            playNextStroke()
+          }, 300)
+          return
+        }
+        
+        const point = stroke.points[demoCurrentPoint.value]
+        ctx.lineTo(point.x, point.y)
+        ctx.stroke()
+        ctx.draw(true)
+        ctx.beginPath()
+        ctx.moveTo(point.x, point.y)
+        
+        demoCurrentPoint.value++
+        
+        demoAnimationId.value = setTimeout(animateStep, 20)
+      }
+      
+      animateStep()
+    }
+    
+    const stopDemo = () => {
+      if (demoAnimationId.value) {
+        clearTimeout(demoAnimationId.value)
+        demoAnimationId.value = null
+      }
+      
+      isDemoMode.value = false
+      demoStrokes.value = []
+      demoCurrentStroke.value = 0
+      demoCurrentPoint.value = 0
+      demoStatusText.value = ''
+      
+      if (ctx) {
+        ctx.setStrokeStyle(props.strokeColor)
+        ctx.setLineWidth(props.strokeWidth)
+      }
+      
+      redrawCanvas()
+    }
+    
+    const completeDemo = () => {
+      demoStatusText.value = '示范完成'
+      emit('demoComplete')
+      
+      setTimeout(() => {
+        stopDemo()
+      }, 1000)
+    }
+    
     const getStrokes = (): StrokeData[] => {
       return [...strokes.value]
     }
@@ -257,13 +414,17 @@ export default defineComponent({
       currentStroke,
       strokes,
       hasStrokes,
+      isDemoMode,
+      demoStatusText,
       onTouchStart,
       onTouchMove,
       onTouchEnd,
       undo,
       clearAll,
       getStrokes,
-      getCurrentStroke
+      getCurrentStroke,
+      startDemo,
+      stopDemo
     }
   }
 })
@@ -298,6 +459,55 @@ export default defineComponent({
   z-index: 1;
 }
 
+.demo-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.demo-status-bar {
+  position: absolute;
+  top: 10rpx;
+  left: 10rpx;
+  right: 10rpx;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10rpx 20rpx;
+  background-color: rgba(74, 144, 217, 0.9);
+  border-radius: 8rpx;
+  pointer-events: auto;
+}
+
+.demo-status-text {
+  font-size: 24rpx;
+  color: #FFFFFF;
+  font-weight: 500;
+}
+
+.demo-controls {
+  display: flex;
+  gap: 10rpx;
+}
+
+.demo-control-btn {
+  width: 40rpx;
+  height: 40rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(255, 255, 255, 0.2);
+  border-radius: 50%;
+}
+
+.control-icon {
+  font-size: 20rpx;
+  color: #FFFFFF;
+}
+
 .stroke-info {
   margin-top: 20rpx;
   display: flex;
@@ -311,9 +521,23 @@ export default defineComponent({
   font-size: 32rpx;
   font-weight: 500;
   color: #4A90D9;
+  
+  &.demo-active {
+    color: #FF9500;
+    animation: pulse 1s infinite;
+  }
 }
 
 .total-strokes {
   margin-left: 8rpx;
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.7;
+  }
 }
 </style>

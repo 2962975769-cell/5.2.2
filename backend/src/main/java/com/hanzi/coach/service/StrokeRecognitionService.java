@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -24,6 +25,7 @@ public class StrokeRecognitionService {
     private final HiddenMarkovModel hmm;
     private final TemplateService templateService;
     private final ActiveLearningService activeLearningService;
+    private final EnhancedHMMEvaluator enhancedEvaluator;
     
     @Value("${algorithm.dtw.distance-threshold:50.0}")
     private double dtwThreshold;
@@ -33,6 +35,8 @@ public class StrokeRecognitionService {
     
     @Value("${algorithm.active-learning.low-confidence-threshold:0.4}")
     private double lowConfidenceThreshold;
+    
+    private static final double DEFAULT_CANVAS_SIZE = 300.0;
     
     public WritingResponse recognize(WritingRequest request) {
         String character = request.getCharacter();
@@ -48,47 +52,77 @@ public class StrokeRecognitionService {
                     .build();
         }
         
-        List<Stroke> userStrokes = convertToStrokes(request.getStrokes());
+        List<Stroke> userStrokes = convertToStrokesWithFullFeatures(request.getStrokes());
         List<StrokeDirection> userDirections = extractDirections(userStrokes);
         
-        hmm.initializeWithTemplate(template.getStandardDirections());
+        List<StrokeFeatureVector> templateFeatures = extractTemplateFeatures(template);
         
-        HMMResult hmmResult = hmm.evaluate(userDirections);
-        log.debug("HMM评估结果: 置信度={}", hmmResult.getConfidence());
-        
-        List<WritingResponse.StrokeFeedback> feedbacks = analyzeStrokes(
-                userStrokes, 
-                template,
-                userDirections
+        EnhancedEvaluationResult enhancedResult = enhancedEvaluator.evaluate(
+                userStrokes,
+                template.getStandardDirections(),
+                templateFeatures,
+                DEFAULT_CANVAS_SIZE,
+                DEFAULT_CANVAS_SIZE
         );
         
-        double overallConfidence = calculateOverallConfidence(feedbacks, hmmResult);
+        hmm.initializeWithTemplate(template.getStandardDirections());
+        HMMResult hmmResult = hmm.evaluate(userDirections);
+        
+        List<WritingResponse.StrokeFeedback> basicFeedbacks = analyzeStrokes(
+                userStrokes, template, userDirections
+        );
+        
+        List<WritingResponse.EnhancedStrokeFeedback> enhancedFeedbacks = 
+                convertToEnhancedFeedbacks(enhancedResult, template);
+        
+        WritingResponse.HighlightSummary highlightSummary = 
+                buildHighlightSummary(enhancedResult);
+        
+        double overallConfidence = enhancedResult.getOverallConfidence();
         boolean needsReview = overallConfidence < lowConfidenceThreshold;
         
         if (needsReview) {
             log.info("检测到低置信度样本，提交主动学习队列: 置信度={}", overallConfidence);
-            activeLearningService.submitForReview(request, overallConfidence, feedbacks);
+            activeLearningService.submitForReview(request, overallConfidence, basicFeedbacks);
         }
         
         List<WritingResponse.DemonstrationPoint> demonstration = generateDemonstration(template);
+        WritingResponse.DemonstrationData demonstrationData = generateDemonstrationData(template);
         
-        boolean allCorrect = feedbacks.stream()
-                .allMatch(WritingResponse.StrokeFeedback::isCorrect);
+        String overallErrorDescription = enhancedResult.getAlignmentResult() != null 
+                ? enhancedResult.getAlignmentResult().getOverallErrorDescription() 
+                : null;
+        
+        boolean allCorrect = !needsReview && 
+                (enhancedResult.getAlignmentResult() == null || 
+                 enhancedResult.getAlignmentResult().isOverallCorrect());
         
         return WritingResponse.builder()
                 .character(character)
                 .success(true)
                 .overallConfidence(overallConfidence)
                 .needsReview(needsReview)
-                .feedbacks(feedbacks)
+                .feedbacks(basicFeedbacks)
+                .enhancedFeedbacks(enhancedFeedbacks)
                 .standardOrder(template.getStandardDirections())
                 .userOrder(userDirections)
                 .demonstration(demonstration)
+                .demonstrationData(demonstrationData)
                 .message(allCorrect ? "书写正确！" : "存在笔顺问题，请参考反馈")
+                .overallErrorDescription(overallErrorDescription)
+                .highlightSummary(highlightSummary)
                 .build();
     }
     
-    private List<Stroke> convertToStrokes(List<WritingRequest.StrokeData> strokeDataList) {
+    public WritingResponse.DemonstrationData getDemonstrationData(String character) {
+        CharacterTemplate template = templateService.getTemplate(character);
+        if (template == null) {
+            return null;
+        }
+        return generateDemonstrationData(template);
+    }
+    
+    private List<Stroke> convertToStrokesWithFullFeatures(List<WritingRequest.StrokeData> strokeDataList) {
         List<Stroke> strokes = new ArrayList<>();
         
         for (int i = 0; i < strokeDataList.size(); i++) {
@@ -109,19 +143,218 @@ public class StrokeRecognitionService {
                     .strokeIndex(i)
                     .points(points)
                     .build();
-            stroke.calculateFeatures();
+            stroke.calculateAllFeatures(DEFAULT_CANVAS_SIZE, DEFAULT_CANVAS_SIZE);
             strokes.add(stroke);
         }
         
         return strokes;
     }
     
+    private List<StrokeFeatureVector> extractTemplateFeatures(CharacterTemplate template) {
+        List<StrokeFeatureVector> features = new ArrayList<>();
+        List<List<Point>> templateStrokes = template.getTemplateStrokes();
+        List<StrokeDirection> directions = template.getStandardDirections();
+        
+        for (int i = 0; i < directions.size(); i++) {
+            List<Point> points = i < templateStrokes.size() ? templateStrokes.get(i) : new ArrayList<>();
+            
+            Stroke stroke = Stroke.builder()
+                    .strokeIndex(i)
+                    .points(points)
+                    .build();
+            stroke.calculateAllFeatures(DEFAULT_CANVAS_SIZE, DEFAULT_CANVAS_SIZE);
+            
+            if (stroke.getFeatures() == null) {
+                StrokeFeatureVector feature = StrokeFeatureVector.builder()
+                        .direction(directions.get(i))
+                        .directionAngle(0.0)
+                        .normalizedDx(0.0)
+                        .normalizedDy(0.0)
+                        .normalizedStartX(0.5)
+                        .normalizedStartY(0.5)
+                        .normalizedEndX(0.5)
+                        .normalizedEndY(0.5)
+                        .centroidX(0.5)
+                        .centroidY(0.5)
+                        .strokeLength(0.0)
+                        .curvatureMean(0.0)
+                        .curvatureStd(0.0)
+                        .curvatureMax(0.0)
+                        .speedMean(0.0)
+                        .speedStd(0.0)
+                        .aspectRatio(1.0)
+                        .build();
+                features.add(feature);
+            } else {
+                features.add(stroke.getFeatures());
+            }
+        }
+        
+        return features;
+    }
+    
     private List<StrokeDirection> extractDirections(List<Stroke> strokes) {
         List<StrokeDirection> directions = new ArrayList<>();
         for (Stroke stroke : strokes) {
-            directions.add(stroke.getDirection());
+            directions.add(stroke.getDirection() != null ? stroke.getDirection() : StrokeDirection.UNKNOWN);
         }
         return directions;
+    }
+    
+    private List<WritingResponse.EnhancedStrokeFeedback> convertToEnhancedFeedbacks(
+            EnhancedEvaluationResult result,
+            CharacterTemplate template) {
+        
+        List<WritingResponse.EnhancedStrokeFeedback> feedbacks = new ArrayList<>();
+        
+        if (result == null || result.getAlignmentResult() == null) {
+            return feedbacks;
+        }
+        
+        StrokeAlignmentResult alignmentResult = result.getAlignmentResult();
+        List<StrokeAlignmentResult.StrokeAlignmentItem> items = alignmentResult.getItems();
+        
+        if (items == null) {
+            return feedbacks;
+        }
+        
+        for (int i = 0; i < items.size(); i++) {
+            StrokeAlignmentResult.StrokeAlignmentItem item = items.get(i);
+            
+            WritingResponse.HighlightData highlightData = null;
+            if (item.getHighlightInstruction() != null) {
+                EnhancedEvaluationResult.HighlightData hd = 
+                        EnhancedEvaluationResult.HighlightData.fromInstruction(item.getHighlightInstruction());
+                if (hd != null) {
+                    highlightData = WritingResponse.HighlightData.builder()
+                            .type(hd.getType())
+                            .userStrokeIndex(hd.getUserStrokeIndex())
+                            .templateStrokeIndex(hd.getTemplateStrokeIndex())
+                            .color(hd.getColor())
+                            .animation(hd.getAnimation())
+                            .displayText(hd.getDisplayText())
+                            .displayOrder(i)
+                            .build();
+                }
+            }
+            
+            String errorType = item.getErrorType() != null ? item.getErrorType().name() : "UNKNOWN";
+            String errorDisplayName = item.getErrorType() != null ? item.getErrorType().getDisplayName() : "未知";
+            String errorDescription = item.getErrorType() != null ? item.getErrorType().getDescription() : "";
+            
+            WritingResponse.EnhancedStrokeFeedback feedback = WritingResponse.EnhancedStrokeFeedback.builder()
+                    .userStrokeIndex(item.getUserStrokeIndex())
+                    .templateStrokeIndex(item.getTemplateStrokeIndex())
+                    .correct(item.isCorrect())
+                    .errorType(errorType)
+                    .errorDisplayName(errorDisplayName)
+                    .errorDescription(errorDescription)
+                    .userDirection(item.getUserDirection() != null ? item.getUserDirection().getDescription() : "未知")
+                    .expectedDirection(item.getExpectedDirection() != null ? item.getExpectedDirection().getDescription() : "未知")
+                    .directionSimilarity(item.getDirectionSimilarity())
+                    .positionSimilarity(item.getPositionSimilarity())
+                    .shapeSimilarity(item.getShapeSimilarity())
+                    .combinedSimilarity(item.getCombinedSimilarity())
+                    .detailedSuggestion(item.getDetailedSuggestion())
+                    .strokeNumber(buildStrokeNumber(item))
+                    .confidenceLabel(buildConfidenceLabel(item.getCombinedSimilarity()))
+                    .confidenceColor(buildConfidenceColor(item.getCombinedSimilarity()))
+                    .highlightData(highlightData)
+                    .build();
+            
+            feedbacks.add(feedback);
+        }
+        
+        return feedbacks;
+    }
+    
+    private String buildStrokeNumber(StrokeAlignmentResult.StrokeAlignmentItem item) {
+        if (item.getUserStrokeIndex() >= 0) {
+            return "第" + (item.getUserStrokeIndex() + 1) + "笔";
+        }
+        if (item.getTemplateStrokeIndex() >= 0) {
+            return "第" + (item.getTemplateStrokeIndex() + 1) + "笔（缺失）";
+        }
+        return "未知笔画";
+    }
+    
+    private String buildConfidenceLabel(double similarity) {
+        if (similarity >= 0.8) return "优秀";
+        if (similarity >= 0.6) return "良好";
+        if (similarity >= 0.4) return "及格";
+        return "需要改进";
+    }
+    
+    private String buildConfidenceColor(double similarity) {
+        if (similarity >= 0.8) return "#4CD964";
+        if (similarity >= 0.6) return "#FF9500";
+        if (similarity >= 0.4) return "#FF9500";
+        return "#FF3B30";
+    }
+    
+    private WritingResponse.HighlightSummary buildHighlightSummary(EnhancedEvaluationResult result) {
+        if (result == null || result.getAlignmentResult() == null) {
+            return null;
+        }
+        
+        StrokeAlignmentResult alignment = result.getAlignmentResult();
+        
+        List<WritingResponse.HighlightData> allHighlights = new ArrayList<>();
+        List<WritingResponse.HighlightData> correctHighlights = new ArrayList<>();
+        List<WritingResponse.HighlightData> errorHighlights = new ArrayList<>();
+        List<WritingResponse.HighlightData> missingHighlights = new ArrayList<>();
+        List<WritingResponse.HighlightData> extraHighlights = new ArrayList<>();
+        
+        if (alignment.getItems() != null) {
+            for (int i = 0; i < alignment.getItems().size(); i++) {
+                StrokeAlignmentResult.StrokeAlignmentItem item = alignment.getItems().get(i);
+                
+                if (item.getHighlightInstruction() != null) {
+                    EnhancedEvaluationResult.HighlightData hd = 
+                            EnhancedEvaluationResult.HighlightData.fromInstruction(item.getHighlightInstruction());
+                    
+                    if (hd != null) {
+                        WritingResponse.HighlightData highlight = WritingResponse.HighlightData.builder()
+                                .type(hd.getType())
+                                .userStrokeIndex(hd.getUserStrokeIndex())
+                                .templateStrokeIndex(hd.getTemplateStrokeIndex())
+                                .color(hd.getColor())
+                                .animation(hd.getAnimation())
+                                .displayText(hd.getDisplayText())
+                                .displayOrder(i)
+                                .build();
+                        
+                        allHighlights.add(highlight);
+                        
+                        if (item.isCorrect()) {
+                            correctHighlights.add(highlight);
+                        } else {
+                            errorHighlights.add(highlight);
+                        }
+                        
+                        if (item.getErrorType() == StrokeAlignmentResult.AlignmentErrorType.MISSING_STROKE) {
+                            missingHighlights.add(highlight);
+                        } else if (item.getErrorType() == StrokeAlignmentResult.AlignmentErrorType.EXTRA_STROKE) {
+                            extraHighlights.add(highlight);
+                        }
+                    }
+                }
+            }
+        }
+        
+        return WritingResponse.HighlightSummary.builder()
+                .allHighlights(allHighlights)
+                .correctHighlights(correctHighlights)
+                .errorHighlights(errorHighlights)
+                .missingHighlights(missingHighlights)
+                .extraHighlights(extraHighlights)
+                .hasOrderErrors(alignment.hasOrderErrors())
+                .hasDirectionErrors(alignment.hasDirectionErrors())
+                .hasPositionErrors(alignment.getItems() != null && alignment.getItems().stream()
+                        .anyMatch(item -> item.getErrorType() == StrokeAlignmentResult.AlignmentErrorType.POSITION_ERROR))
+                .hasMissingStrokes(alignment.hasMissingStrokes())
+                .hasExtraStrokes(alignment.hasExtraStrokes())
+                .build();
     }
     
     private List<WritingResponse.StrokeFeedback> analyzeStrokes(
@@ -166,7 +399,6 @@ public class StrokeRecognitionService {
                 List<Point> templatePoints = templateStrokes.get(templateIndex);
                 DTWResult dtwResult = dtw.compute(userStroke.getPoints(), templatePoints);
                 shapeSimilarity = dtwResult.getSimilarity();
-                log.debug("笔画 {} DTW相似度: {}", i, shapeSimilarity);
             }
             
             double combinedConfidence = (directionSimilarity * 0.6 + shapeSimilarity * 0.4);
@@ -205,7 +437,7 @@ public class StrokeRecognitionService {
                 WritingResponse.StrokeFeedback feedback = WritingResponse.StrokeFeedback.builder()
                         .strokeIndex(i)
                         .correct(false)
-                        .errorType(WritingResponse.ErrorType.STROKE_ORDER_ERROR)
+                        .errorType(WritingResponse.ErrorType.MISSING_STROKE)
                         .expectedDirection(standardDirections.get(i))
                         .confidence(0.0)
                         .suggestion(String.format("缺少第%d笔", i + 1))
@@ -215,25 +447,6 @@ public class StrokeRecognitionService {
         }
         
         return feedbacks;
-    }
-    
-    private double calculateOverallConfidence(List<WritingResponse.StrokeFeedback> feedbacks, HMMResult hmmResult) {
-        if (feedbacks.isEmpty()) {
-            return 0.0;
-        }
-        
-        double avgStrokeConfidence = feedbacks.stream()
-                .mapToDouble(WritingResponse.StrokeFeedback::getConfidence)
-                .average()
-                .orElse(0.0);
-        
-        long correctCount = feedbacks.stream()
-                .filter(WritingResponse.StrokeFeedback::isCorrect)
-                .count();
-        
-        double correctRatio = (double) correctCount / feedbacks.size();
-        
-        return avgStrokeConfidence * 0.4 + correctRatio * 0.4 + hmmResult.getConfidence() * 0.2;
     }
     
     private List<WritingResponse.DemonstrationPoint> generateDemonstration(CharacterTemplate template) {
@@ -257,5 +470,45 @@ public class StrokeRecognitionService {
         }
         
         return demonstration;
+    }
+    
+    private WritingResponse.DemonstrationData generateDemonstrationData(CharacterTemplate template) {
+        List<WritingResponse.DemonstrationData.StrokePath> strokes = new ArrayList<>();
+        List<List<Point>> templateStrokes = template.getTemplateStrokes();
+        List<StrokeDirection> directions = template.getStandardDirections();
+        
+        double baseTimestamp = 0;
+        
+        for (int i = 0; i < templateStrokes.size(); i++) {
+            List<Point> points = templateStrokes.get(i);
+            
+            List<WritingResponse.DemonstrationData.PointData> pointDataList = new ArrayList<>();
+            double strokeTimestamp = baseTimestamp;
+            
+            for (Point point : points) {
+                pointDataList.add(WritingResponse.DemonstrationData.PointData.builder()
+                        .x(point.getX())
+                        .y(point.getY())
+                        .timestamp(strokeTimestamp)
+                        .build());
+                strokeTimestamp += 0.05;
+            }
+            
+            WritingResponse.DemonstrationData.StrokePath strokePath = WritingResponse.DemonstrationData.StrokePath.builder()
+                    .strokeIndex(i)
+                    .points(pointDataList)
+                    .direction(i < directions.size() ? directions.get(i).getDescription() : "未知")
+                    .duration(strokeTimestamp - baseTimestamp)
+                    .build();
+            
+            strokes.add(strokePath);
+            baseTimestamp = strokeTimestamp + 0.2;
+        }
+        
+        return WritingResponse.DemonstrationData.builder()
+                .strokes(strokes)
+                .totalStrokes(template.getTotalStrokes())
+                .character(template.getCharacter())
+                .build();
     }
 }

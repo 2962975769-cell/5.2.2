@@ -74,8 +74,8 @@
 
 <script lang="ts">
 import { defineComponent, ref, computed, onMounted, getCurrentInstance } from 'vue'
-import WritingCanvas, { type StrokeData } from '@/components/WritingCanvas/WritingCanvas.vue'
-import { recognitionApi } from '@/api/recognition'
+import WritingCanvas, { type StrokeData, type DemonstrationStroke } from '@/components/WritingCanvas/WritingCanvas.vue'
+import { recognitionApi, type DemonstrationResponse } from '@/api/recognition'
 
 interface RecognitionResult {
   character: string
@@ -87,6 +87,13 @@ interface RecognitionResult {
   userOrder: string[]
   demonstration: any[]
   message: string
+}
+
+interface ScaleInfo {
+  scaleX: number
+  scaleY: number
+  offsetX: number
+  offsetY: number
 }
 
 export default defineComponent({
@@ -213,11 +220,205 @@ export default defineComponent({
       }
     }
     
-    const onShowDemo = () => {
-      uni.showToast({
-        title: '示范功能开发中',
-        icon: 'none'
+    const onShowDemo = async () => {
+      if (!currentCharacter.value) {
+        uni.showToast({
+          title: '请先选择汉字',
+          icon: 'none'
+        })
+        return
+      }
+      
+      uni.showLoading({ title: '加载示范中...' })
+      
+      try {
+        const result = await recognitionApi.getDemonstration(currentCharacter.value)
+        
+        uni.hideLoading()
+        
+        if (result.success && result.strokes && result.strokes.length > 0) {
+          const demoStrokes = adaptDemoStrokesToCanvas(result.strokes)
+          
+          writingCanvasRef.value?.clearAll()
+          
+          setTimeout(() => {
+            writingCanvasRef.value?.startDemo(demoStrokes)
+          }, 100)
+        } else {
+          fallbackDemoWithTemplate()
+        }
+      } catch (error) {
+        console.error('获取示范数据失败:', error)
+        uni.hideLoading()
+        fallbackDemoWithTemplate()
+      }
+    }
+    
+    const adaptDemoStrokesToCanvas = (serverStrokes: any[]): DemonstrationStroke[] => {
+      if (!serverStrokes || serverStrokes.length === 0) {
+        return []
+      }
+      
+      const scaleInfo = calculateScaleInfo(serverStrokes)
+      
+      return serverStrokes.map((stroke: any, idx: number) => {
+        return {
+          strokeIndex: idx,
+          direction: stroke.direction || `第${idx + 1}笔`,
+          duration: stroke.duration || 1000,
+          points: (stroke.points || []).map((point: any, pointIdx: number) => ({
+            x: scalePointX(point.x, scaleInfo),
+            y: scalePointY(point.y, scaleInfo),
+            timestamp: point.timestamp || pointIdx * 20
+          }))
+        }
       })
+    }
+    
+    const calculateScaleInfo = (strokes: any[]): ScaleInfo => {
+      let minX = Infinity, maxX = -Infinity
+      let minY = Infinity, maxY = -Infinity
+      
+      strokes.forEach((stroke: any) => {
+        (stroke.points || []).forEach((point: any) => {
+          const x = typeof point.x === 'number' ? point.x : point.x ?? 0
+          const y = typeof point.y === 'number' ? point.y : point.y ?? 0
+          minX = Math.min(minX, x)
+          maxX = Math.max(maxX, x)
+          minY = Math.min(minY, y)
+          maxY = Math.max(maxY, y)
+        })
+      })
+      
+      if (minX === Infinity) {
+        return { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 }
+      }
+      
+      const padding = 30
+      const dataWidth = Math.max(maxX - minX, 1)
+      const dataHeight = Math.max(maxY - minY, 1)
+      const targetWidth = canvasWidth.value - padding * 2
+      const targetHeight = canvasHeight.value - padding * 2
+      
+      const scaleX = targetWidth / dataWidth
+      const scaleY = targetHeight / dataHeight
+      const scale = Math.min(scaleX, scaleY)
+      
+      const scaledWidth = dataWidth * scale
+      const scaledHeight = dataHeight * scale
+      
+      const offsetX = padding + (targetWidth - scaledWidth) / 2 - minX * scale
+      const offsetY = padding + (targetHeight - scaledHeight) / 2 - minY * scale
+      
+      return { scaleX: scale, scaleY: scale, offsetX, offsetY }
+    }
+    
+    const scalePointX = (x: number, scaleInfo: ScaleInfo): number => {
+      if (x >= 0 && x <= 1) {
+        return x * canvasWidth.value
+      }
+      return x * scaleInfo.scaleX + scaleInfo.offsetX
+    }
+    
+    const scalePointY = (y: number, scaleInfo: ScaleInfo): number => {
+      if (y >= 0 && y <= 1) {
+        return y * canvasHeight.value
+      }
+      return y * scaleInfo.scaleY + scaleInfo.offsetY
+    }
+    
+    const fallbackDemoWithTemplate = () => {
+      const template = characterTemplates[currentCharacter.value]
+      if (!template) {
+        uni.showToast({ title: '暂无该字示范', icon: 'none' })
+        return
+      }
+      
+      const directions = template.order.split('、')
+      const demoStrokes: DemonstrationStroke[] = []
+      
+      const centerX = canvasWidth.value / 2
+      const centerY = canvasHeight.value / 2
+      const strokeLength = Math.min(canvasWidth.value, canvasHeight.value) * 0.35
+      const strokeGap = strokeLength * 0.3
+      
+      const startY = centerY - ((template.count - 1) * strokeGap) / 2
+      
+      for (let i = 0; i < template.count; i++) {
+        const points = generateSimpleStrokePoints(i, directions[i], centerX, startY + i * strokeGap, strokeLength)
+        
+        demoStrokes.push({
+          strokeIndex: i,
+          direction: directions[i],
+          duration: 1000,
+          points: points
+        })
+      }
+      
+      writingCanvasRef.value?.clearAll()
+      
+      setTimeout(() => {
+        writingCanvasRef.value?.startDemo(demoStrokes)
+      }, 100)
+    }
+    
+    const generateSimpleStrokePoints = (
+      strokeIdx: number,
+      direction: string,
+      centerX: number,
+      baseY: number,
+      length: number
+    ) => {
+      const points: { x: number; y: number; timestamp: number }[] = []
+      const stepCount = 20
+      
+      let startX = centerX - length / 2
+      let startY = baseY
+      let endX = centerX + length / 2
+      let endY = baseY
+      
+      switch (direction) {
+        case '横':
+          startX = centerX - length / 2
+          startY = baseY
+          endX = centerX + length / 2
+          endY = baseY
+          break
+        case '竖':
+          startX = centerX
+          startY = baseY - length / 4
+          endX = centerX
+          endY = baseY + length / 2
+          break
+        case '撇':
+          startX = centerX
+          startY = baseY - length / 4
+          endX = centerX - length / 2
+          endY = baseY + length / 3
+          break
+        case '捺':
+          startX = centerX
+          startY = baseY - length / 4
+          endX = centerX + length / 2
+          endY = baseY + length / 3
+          break
+        default:
+          startX = centerX - length / 2
+          startY = baseY
+          endX = centerX + length / 2
+          endY = baseY
+      }
+      
+      for (let i = 0; i <= stepCount; i++) {
+        const t = i / stepCount
+        points.push({
+          x: startX + (endX - startX) * t,
+          y: startY + (endY - startY) * t,
+          timestamp: i * 50
+        })
+      }
+      
+      return points
     }
     
     const selectCharacter = (char: string) => {

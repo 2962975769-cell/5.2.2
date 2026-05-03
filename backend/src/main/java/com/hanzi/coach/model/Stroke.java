@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Data
@@ -26,6 +27,13 @@ public class Stroke {
     
     private long duration;
     
+    private StrokeFeatureVector features;
+    
+    private Double minX;
+    private Double minY;
+    private Double maxX;
+    private Double maxY;
+    
     public void calculateFeatures() {
         if (points == null || points.isEmpty()) {
             return;
@@ -42,6 +50,31 @@ public class Stroke {
         this.duration = last.getTimestamp() - first.getTimestamp();
         
         this.direction = calculateDirection();
+        
+        calculateBoundingBox();
+    }
+    
+    public void calculateAllFeatures(double canvasWidth, double canvasHeight) {
+        calculateFeatures();
+        this.features = StrokeFeatureVector.fromStroke(this, canvasWidth, canvasHeight);
+    }
+    
+    private void calculateBoundingBox() {
+        if (points == null || points.isEmpty()) {
+            return;
+        }
+        
+        minX = Double.MAX_VALUE;
+        maxX = Double.MIN_VALUE;
+        minY = Double.MAX_VALUE;
+        maxY = Double.MIN_VALUE;
+        
+        for (Point p : points) {
+            minX = Math.min(minX, p.getX());
+            maxX = Math.max(maxX, p.getX());
+            minY = Math.min(minY, p.getY());
+            maxY = Math.max(maxY, p.getY());
+        }
     }
     
     private StrokeDirection calculateDirection() {
@@ -104,5 +137,54 @@ public class Stroke {
                 .x(sumX / points.size())
                 .y(sumY / points.size())
                 .build();
+    }
+    
+    public double getDirectionAngle() {
+        if (startX == null || startY == null || endX == null || endY == null) {
+            return 0.0;
+        }
+        double dx = endX - startX;
+        double dy = endY - startY;
+        return Math.atan2(dy, dx) * 180 / Math.PI;
+    }
+    
+    public List<Double> getSegmentDirections() {
+        List<Double> directions = new ArrayList<>();
+        if (points == null || points.size() < 2) {
+            return directions;
+        }
+        
+        for (int i = 1; i < points.size(); i++) {
+            Point p0 = points.get(i - 1);
+            Point p1 = points.get(i);
+            double angle = Math.atan2(p1.getY() - p0.getY(), p1.getX() - p0.getX());
+            directions.add(angle);
+        }
+        
+        return directions;
+    }
+    
+    public double getWidth() {
+        if (maxX == null || minX == null) return 0.0;
+        return maxX - minX;
+    }
+    
+    public double getHeight() {
+        if (maxY == null || minY == null) return 0.0;
+        return maxY - minY;
+    }
+    
+    public double getAspectRatio() {
+        double width = getWidth();
+        double height = getHeight();
+        if (height == 0) return 1.0;
+        return width / height;
+    }
+    
+    public double getAverageSpeed() {
+        if (points == null || points.size() < 2 || duration == 0) {
+            return 0.0;
+        }
+        return getTotalLength() / duration;
     }
 }
